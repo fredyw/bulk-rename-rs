@@ -6,8 +6,88 @@ use regex::Regex;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use walkdir::WalkDir;
+
+static RE_COUNTER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\{i(?::(\d+))?\}").expect("valid counter regex"));
+static RE_DATE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\{date(?::([^}]+))?\}").expect("valid date regex"));
+static RE_TRANSFORM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\{(u|upper|l|lower|t|title):([^{}]*)\}").expect("valid transform regex")
+});
+
+/// Reusable embedded Python interpreter with a pre-compiled script.
+struct PythonRunner {
+    interp: rustpython_vm::Interpreter,
+    code_obj: rustpython_vm::PyRef<rustpython_vm::builtins::PyCode>,
+}
+
+impl PythonRunner {
+    fn new(script: &str) -> Result<Self, Error> {
+        let builder = rustpython_vm::Interpreter::builder(Default::default());
+        let ctx = builder.ctx.clone();
+        let interp = builder
+            .add_native_modules(&rustpython_stdlib::stdlib_module_defs(&ctx))
+            .add_frozen_modules(rustpython_pylib::FROZEN_STDLIB)
+            .build();
+        let code_obj = interp.enter(|vm| {
+            vm.compile(
+                script,
+                rustpython_vm::compiler::Mode::Exec,
+                "<script>".to_owned(),
+            )
+            .map_err(|e| Error::PythonError(format!("{}", e)))
+        })?;
+        Ok(Self { interp, code_obj })
+    }
+
+    fn eval(&self, name: &str, path: &Path) -> Result<String, Error> {
+        self.interp.enter(|vm| {
+            let scope = vm.new_scope_with_builtins();
+            scope
+                .globals
+                .set_item("name", vm.ctx.new_str(name).into(), vm)
+                .map_err(|e| Error::PythonError(format!("{:?}", e)))?;
+            scope
+                .globals
+                .set_item(
+                    "path",
+                    vm.ctx.new_str(path.to_string_lossy().as_ref()).into(),
+                    vm,
+                )
+                .map_err(|e| Error::PythonError(format!("{:?}", e)))?;
+
+            vm.run_code_obj(self.code_obj.clone(), scope.clone())
+                .map_err(|e| {
+                    let msg = if let Some(first_arg) = e.args().iter().next() {
+                        first_arg
+                            .str(vm)
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|_| "Unknown Python error".to_string())
+                    } else {
+                        "Unknown Python error".to_string()
+                    };
+                    Error::PythonError(msg)
+                })?;
+
+            if let Ok(result) = scope.globals.get_item("result", vm) {
+                let result_str: String = result.clone().try_into_value(vm).map_err(|_| {
+                    Error::PythonError(format!(
+                        "The 'result' variable must be a string, but found type '{}'.",
+                        result.class().name()
+                    ))
+                })?;
+                return Ok(result_str);
+            }
+
+            Err(Error::PythonError(
+                "Python script must set the 'result' variable to the new filename.".to_string(),
+            ))
+        })
+    }
+}
 
 /// A bulk rename operation.
 #[derive(Debug)]
@@ -167,11 +247,7 @@ impl<'a> BulkRename<'a> {
     where
         F: FnMut(&Path, &Path),
     {
-        let mut plan = self.generate_plan();
-        // Sort by depth descending to ensure bottom-up processing.
-        plan.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-
-        for (_, old, new) in plan {
+        for (_, old, new) in self.generate_plan() {
             f(&old, &new);
         }
     }
@@ -208,23 +284,21 @@ impl<'a> BulkRename<'a> {
             .filter(|entry| self.filter_entry(entry))
             .collect();
 
-        // Always sort for predictability.
-        // If rename_dirs is true, we rely on contents_first(true) which gives us bottom-up.
-        // If we sort by path, we might break the bottom-up order if we are not careful.
-        // Actually, WalkDir with contents_first(true) already provides a good order.
-        // But if we want to be predictable across runs, we might want to sort, but we must maintain depth.
+        // Always sort by depth descending, then by path ascending for predictability
+        // and to ensure children are processed before parents when renaming directories.
+        entries.sort_by(|a, b| {
+            let depth_a = a.depth();
+            let depth_b = b.depth();
+            depth_b.cmp(&depth_a).then_with(|| a.path().cmp(b.path()))
+        });
 
-        if !self.rename_dirs {
-            entries.sort_by(|a, b| a.path().cmp(b.path()));
-        } else {
-            // Sort by depth descending, then by path.
-            // This ensures we process children before parents even after sorting.
-            entries.sort_by(|a, b| {
-                let depth_a = a.depth();
-                let depth_b = b.depth();
-                depth_b.cmp(&depth_a).then_with(|| a.path().cmp(b.path()))
-            });
-        }
+        let python_runner = match self.init_python_runner() {
+            Ok(runner) => runner,
+            Err(e) => {
+                eprintln!("Error initializing Python script: {}", e);
+                return Vec::new();
+            }
+        };
 
         let mut plan = Vec::new();
         let mut seen_paths = HashSet::new();
@@ -252,7 +326,7 @@ impl<'a> BulkRename<'a> {
             }
             seen_paths.insert(target_path.clone());
 
-            self.process_entry(&target_path, |old, new| {
+            self.process_entry(&target_path, python_runner.as_ref(), |old, new| {
                 plan.push((entry.depth(), old.to_path_buf(), new.to_path_buf()));
             });
         }
@@ -292,13 +366,27 @@ impl<'a> BulkRename<'a> {
         true
     }
 
-    fn process_entry<F>(&self, path: &Path, mut f: F)
+    fn init_python_runner(&self) -> Result<Option<PythonRunner>, Error> {
+        let script = if let Some(ref s) = self.python_script {
+            s.clone()
+        } else if let Some(ref f) = self.python_file {
+            std::fs::read_to_string(f).map_err(|e| Error::IoError {
+                path: f.clone(),
+                source: e,
+            })?
+        } else {
+            return Ok(None);
+        };
+        PythonRunner::new(&script).map(Some)
+    }
+
+    fn process_entry<F>(&self, path: &Path, python_runner: Option<&PythonRunner>, mut f: F)
     where
         F: FnMut(&Path, &Path),
     {
         if let Some(old_file_name) = path.file_name().and_then(|n| n.to_str()) {
-            let new_name_res = if self.python_script.is_some() || self.python_file.is_some() {
-                self.run_python_script(old_file_name, path)
+            let new_name_res = if let Some(runner) = python_runner {
+                runner.eval(old_file_name, path)
             } else {
                 Ok(self
                     .regex
@@ -309,10 +397,12 @@ impl<'a> BulkRename<'a> {
             match new_name_res {
                 Ok(new_name) => {
                     if old_file_name != new_name {
-                        let mut new_path = path.to_path_buf();
                         let processed_name = self.process_dynamic_variables(&new_name, path);
-                        new_path.set_file_name(processed_name);
-                        f(path, &new_path);
+                        if old_file_name != processed_name {
+                            let mut new_path = path.to_path_buf();
+                            new_path.set_file_name(processed_name);
+                            f(path, &new_path);
+                        }
                     }
                 }
                 Err(e) => {
@@ -320,77 +410,6 @@ impl<'a> BulkRename<'a> {
                 }
             }
         }
-    }
-
-    fn run_python_script(&self, name: &str, path: &Path) -> Result<String, Error> {
-        use rustpython_vm as rustpython;
-
-        let script = if let Some(ref s) = self.python_script {
-            s.clone()
-        } else if let Some(ref f) = self.python_file {
-            std::fs::read_to_string(f).map_err(|e| Error::IoError {
-                path: f.clone(),
-                source: e,
-            })?
-        } else {
-            return Ok(name.to_string());
-        };
-
-        let builder = rustpython::Interpreter::builder(Default::default());
-        let ctx = builder.ctx.clone();
-        let interp = builder
-            .add_native_modules(&rustpython_stdlib::stdlib_module_defs(&ctx))
-            .add_frozen_modules(rustpython_pylib::FROZEN_STDLIB)
-            .build();
-        interp.enter(|vm| {
-            let scope = vm.new_scope_with_builtins();
-            scope
-                .globals
-                .set_item("name", vm.ctx.new_str(name).into(), vm)
-                .map_err(|e| Error::PythonError(format!("{:?}", e)))?;
-            scope
-                .globals
-                .set_item(
-                    "path",
-                    vm.ctx.new_str(path.to_string_lossy().as_ref()).into(),
-                    vm,
-                )
-                .map_err(|e| Error::PythonError(format!("{:?}", e)))?;
-
-            let code_obj = vm
-                .compile(
-                    &script,
-                    rustpython_vm::compiler::Mode::Exec,
-                    "<script>".to_owned(),
-                )
-                .map_err(|e| Error::PythonError(format!("{}", e)))?;
-
-            vm.run_code_obj(code_obj, scope.clone()).map_err(|e| {
-                let msg = if let Some(first_arg) = e.args().iter().next() {
-                    first_arg
-                        .str(vm)
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|_| "Unknown Python error".to_string())
-                } else {
-                    "Unknown Python error".to_string()
-                };
-                Error::PythonError(msg)
-            })?;
-
-            if let Ok(result) = scope.globals.get_item("result", vm) {
-                let result_str: String = result.clone().try_into_value(vm).map_err(|_| {
-                    Error::PythonError(format!(
-                        "The 'result' variable must be a string, but found type '{}'.",
-                        result.class().name()
-                    ))
-                })?;
-                return Ok(result_str);
-            }
-
-            Err(Error::PythonError(
-                "Python script must set the 'result' variable to the new filename.".to_string(),
-            ))
-        })
     }
 
     /// Performs the bulk rename operation, notifying the provided `callback` of each outcome.
@@ -455,7 +474,7 @@ impl<'a> BulkRename<'a> {
 
         match self.collision_strategy {
             CollisionStrategy::Skip => {
-                if final_path.exists() && !Self::is_same_file(old_path, &final_path) {
+                if Self::path_exists(&final_path) && !Self::is_same_file(old_path, &final_path) {
                     return None;
                 }
                 if targets.contains(&final_path) {
@@ -473,7 +492,8 @@ impl<'a> BulkRename<'a> {
                 let ext = new_path.extension().and_then(|e| e.to_str());
 
                 loop {
-                    let exists = final_path.exists() && !Self::is_same_file(old_path, &final_path);
+                    let exists = Self::path_exists(&final_path)
+                        && !Self::is_same_file(old_path, &final_path);
                     if !exists && !targets.contains(&final_path) {
                         targets.insert(final_path.clone());
                         break;
@@ -500,8 +520,7 @@ impl<'a> BulkRename<'a> {
         // Handle {i} and {i:N}
         if result.contains("{i") {
             let i = self.counter.fetch_add(1, Ordering::SeqCst);
-            let re_i = Regex::new(r"\{i(?::(\d+))?\}").unwrap();
-            result = re_i
+            result = RE_COUNTER
                 .replace_all(&result, |caps: &regex::Captures| {
                     if let Some(padding) = caps.get(1)
                         && let Ok(p) = padding.as_str().parse::<usize>()
@@ -520,8 +539,7 @@ impl<'a> BulkRename<'a> {
                 .map(DateTime::<Local>::from)
                 .unwrap_or_else(|_| Local::now());
 
-            let re_date = Regex::new(r"\{date(?::([^}]+))?\}").unwrap();
-            result = re_date
+            result = RE_DATE
                 .replace_all(&result, |caps: &regex::Captures| {
                     if let Some(fmt) = caps.get(1) {
                         return mtime.format(fmt.as_str()).to_string();
@@ -535,10 +553,8 @@ impl<'a> BulkRename<'a> {
     }
 
     fn process_transformations(&self, mut s: String) -> String {
-        let re = Regex::new(r"\{(u|upper|l|lower|t|title):([^{}]*)\}").unwrap();
-
         loop {
-            let next = re
+            let next = RE_TRANSFORM
                 .replace_all(&s, |caps: &regex::Captures| {
                     let transform = caps.get(1).unwrap().as_str();
                     let text = caps.get(2).unwrap().as_str();
@@ -577,6 +593,11 @@ impl<'a> BulkRename<'a> {
             .collect()
     }
 
+    /// Returns `true` if a directory entry exists at `path` (including broken symlinks).
+    fn path_exists(path: &Path) -> bool {
+        path.symlink_metadata().is_ok()
+    }
+
     fn is_same_file(p1: &Path, p2: &Path) -> bool {
         #[cfg(unix)]
         {
@@ -594,9 +615,9 @@ impl<'a> BulkRename<'a> {
         p1 == p2
     }
 
-    /// Undoes the renames specified in the given `history`.
+    /// Undoes the renames specified in the given `history` in reverse order.
     pub fn undo(history: &RenameHistory, mut callback: impl Callback) {
-        for record in &history.records {
+        for record in history.records.iter().rev() {
             match fs::rename(&record.new_path, &record.old_path) {
                 Ok(_) => {
                     callback.on_ok(&record.new_path, &record.old_path);
@@ -821,5 +842,44 @@ mod tests {
 
         let paths: Vec<_> = plan.iter().map(|(_, o, _)| o.clone()).collect();
         assert!(paths.contains(&file));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_resolve_collision_broken_symlink() {
+        let dir = tempdir().unwrap();
+        let old_path = dir.path().join("old.txt");
+        File::create(&old_path).unwrap();
+        let broken_link = dir.path().join("target.txt");
+        std::os::unix::fs::symlink(dir.path().join("nonexistent.txt"), &broken_link).unwrap();
+
+        let skip_engine = BulkRename::new(dir.path(), ".*", "target.txt").unwrap();
+        let mut targets = HashSet::new();
+        assert!(
+            skip_engine
+                .resolve_collision(&old_path, &broken_link, &mut targets)
+                .is_none()
+        );
+
+        let suffix_engine = BulkRename::new(dir.path(), ".*", "target.txt")
+            .unwrap()
+            .with_collision_strategy(CollisionStrategy::Suffix);
+        let mut targets = HashSet::new();
+        assert_eq!(
+            suffix_engine
+                .resolve_collision(&old_path, &broken_link, &mut targets)
+                .unwrap(),
+            dir.path().join("target (1).txt")
+        );
+    }
+
+    #[test]
+    fn test_noop_dynamic_transformation_skipped() {
+        let dir = tempdir().unwrap();
+        File::create(dir.path().join("ALREADY_UPPER.txt")).unwrap();
+
+        let engine = BulkRename::new(dir.path(), r"(.*)\.txt", r"{u:$1}.txt").unwrap();
+        let plan = engine.generate_plan();
+        assert!(plan.is_empty());
     }
 }

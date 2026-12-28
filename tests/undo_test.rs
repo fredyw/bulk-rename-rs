@@ -108,3 +108,38 @@ fn test_undo_with_collision_suffix() {
     assert!(f1.exists());
     assert!(f2.exists());
 }
+
+#[test]
+fn test_undo_nested_dirs_reverse_order() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    let sub = root.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let file = sub.join("old.txt");
+    File::create(&file).unwrap();
+
+    let bulk_rename = BulkRename::new(root, r"sub|old", "new")
+        .unwrap()
+        .with_rename_files(true)
+        .with_rename_dirs(true);
+
+    let mut history_records = Vec::new();
+    let callback = HistoryCallback::new(NoOpCallback::new(), &mut history_records);
+    bulk_rename.execute(callback);
+
+    let renamed_dir = root.join("new");
+    let renamed_file = renamed_dir.join("new.txt");
+    assert!(renamed_dir.exists());
+    assert!(renamed_file.exists());
+    assert!(!sub.exists());
+
+    let history = RenameHistory {
+        records: history_records,
+    };
+    BulkRename::undo(&history, NoOpCallback::new());
+
+    assert!(sub.exists());
+    assert!(file.exists());
+    assert!(!renamed_dir.exists());
+}

@@ -125,3 +125,23 @@ fn test_python_compile_error() {
         .success()
         .stderr(predicates::str::contains("Expected"));
 }
+
+#[test]
+fn test_python_multiple_files() {
+    let dir = tempdir().unwrap();
+    File::create(dir.path().join("a.txt")).unwrap();
+    File::create(dir.path().join("b.txt")).unwrap();
+    File::create(dir.path().join("c.txt")).unwrap();
+
+    let mut cmd = Command::cargo_bin("bren").unwrap();
+    cmd.arg("-f")
+        .arg(dir.path())
+        .arg("--python-script")
+        .arg("result = 'py_' + name.upper()");
+
+    cmd.assert().success();
+
+    assert!(dir.path().join("py_A.TXT").exists());
+    assert!(dir.path().join("py_B.TXT").exists());
+    assert!(dir.path().join("py_C.TXT").exists());
+}
