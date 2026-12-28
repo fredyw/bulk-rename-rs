@@ -252,10 +252,12 @@ fn confirm(old_path: &Path, new_path: &Path) -> bool {
         old_path.display(),
         new_path.display()
     );
-    io::stdout().flush().unwrap();
+    if io::stdout().flush().is_err() {
+        return false;
+    }
     let mut input = String::new();
     match io::stdin().read_line(&mut input) {
-        Ok(_) => input.trim().to_lowercase() == "y",
+        Ok(_) => input.trim().eq_ignore_ascii_case("y"),
         Err(_) => false,
     }
 }
