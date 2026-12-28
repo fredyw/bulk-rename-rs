@@ -1,17 +1,17 @@
 extern crate bulk_rename_rs;
 
-use bulk_rename_rs::{BulkRename, CollisionStrategy, NoOpCallback, TransactionStrategy};
+use bulk_rename_rs::{
+    BulkRename, CollisionStrategy, HistoryCallback, NoOpCallback, TransactionStrategy,
+};
 use std::fs;
 use std::fs::File;
 use std::path::Path;
+use tempfile::tempdir;
 
 #[test]
 fn test_transaction_continue() {
-    let tmp_path = Path::new("tmp_tx_continue");
-    if tmp_path.exists() {
-        fs::remove_dir_all(tmp_path).unwrap();
-    }
-    fs::create_dir_all(tmp_path).unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
     File::create(tmp_path.join("file1.txt")).unwrap();
     File::create(tmp_path.join("file2.txt")).unwrap();
 
@@ -54,17 +54,12 @@ fn test_transaction_continue() {
     assert!(tmp_path.join("success1.txt").exists());
     assert!(!tmp_path.join("file1.txt").exists());
     assert!(tmp_path.join("file2.txt").exists()); // Failed to rename to success2.txt because it's a dir
-
-    fs::remove_dir_all(tmp_path).unwrap();
 }
 
 #[test]
 fn test_transaction_abort() {
-    let tmp_path = Path::new("tmp_tx_abort");
-    if tmp_path.exists() {
-        fs::remove_dir_all(tmp_path).unwrap();
-    }
-    fs::create_dir_all(tmp_path).unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
     File::create(tmp_path.join("file1.txt")).unwrap();
     File::create(tmp_path.join("file2.txt")).unwrap();
     File::create(tmp_path.join("file3.txt")).unwrap();
@@ -84,17 +79,12 @@ fn test_transaction_abort() {
     assert!(tmp_path.join("file3.txt").exists());
     assert!(!tmp_path.join("success2.txt").exists());
     assert!(!tmp_path.join("success3.txt").exists());
-
-    fs::remove_dir_all(tmp_path).unwrap();
 }
 
 #[test]
 fn test_transaction_rollback() {
-    let tmp_path = Path::new("tmp_tx_rollback");
-    if tmp_path.exists() {
-        fs::remove_dir_all(tmp_path).unwrap();
-    }
-    fs::create_dir_all(tmp_path).unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
     File::create(tmp_path.join("file1.txt")).unwrap();
     File::create(tmp_path.join("file2.txt")).unwrap();
     File::create(tmp_path.join("file3.txt")).unwrap();
@@ -108,7 +98,9 @@ fn test_transaction_rollback() {
         .with_transaction_strategy(TransactionStrategy::Rollback)
         .with_collision_strategy(CollisionStrategy::Overwrite);
 
-    bulk_rename.execute(NoOpCallback::new());
+    let mut history = Vec::new();
+    let callback = HistoryCallback::new(NoOpCallback::new(), &mut history);
+    bulk_rename.execute(callback);
 
     // file1 and file2 are renamed first (sequentially), then file3 fails.
     // Rollback should move success1 back to file1 and success2 back to file2.
@@ -126,6 +118,8 @@ fn test_transaction_rollback() {
     );
     assert!(!tmp_path.join("success1.txt").exists());
     assert!(!tmp_path.join("success2.txt").exists());
-
-    fs::remove_dir_all(tmp_path).unwrap();
+    assert!(
+        history.is_empty(),
+        "rolled-back renames should not remain in history"
+    );
 }
