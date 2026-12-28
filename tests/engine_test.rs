@@ -5,69 +5,66 @@ use regex::Regex;
 use std::fs;
 use std::fs::File;
 use std::path::Path;
+use tempfile::tempdir;
 
 #[test]
 fn bulk_rename_has_match() {
-    let tmp_path = Path::new("tmp1");
-    fs::create_dir_all("tmp1/a/b/c/").unwrap();
-    File::create("tmp1/test_123.txt").unwrap();
-    File::create("tmp1/foo_123.txt").unwrap();
-    File::create("tmp1/a/test_234.txt").unwrap();
-    File::create("tmp1/a/foo_234.txt").unwrap();
-    File::create("tmp1/a/b/test_345.txt").unwrap();
-    File::create("tmp1/a/b/foo_345.txt").unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
+    fs::create_dir_all(tmp_path.join("a/b/c")).unwrap();
+    File::create(tmp_path.join("test_123.txt")).unwrap();
+    File::create(tmp_path.join("foo_123.txt")).unwrap();
+    File::create(tmp_path.join("a/test_234.txt")).unwrap();
+    File::create(tmp_path.join("a/foo_234.txt")).unwrap();
+    File::create(tmp_path.join("a/b/test_345.txt")).unwrap();
+    File::create(tmp_path.join("a/b/foo_345.txt")).unwrap();
 
     let bulk_rename = BulkRename::new(tmp_path, r"(test)_(\d+).txt", r"${2}_${1}.txt").unwrap();
     bulk_rename.execute(NoOpCallback::new());
 
-    assert!(Path::new("tmp1/foo_123.txt").exists());
-    assert!(Path::new("tmp1/a/foo_234.txt").exists());
-    assert!(Path::new("tmp1/a/b/foo_345.txt").exists());
+    assert!(tmp_path.join("foo_123.txt").exists());
+    assert!(tmp_path.join("a/foo_234.txt").exists());
+    assert!(tmp_path.join("a/b/foo_345.txt").exists());
 
-    assert!(!Path::new("tmp1/test_123.txt").exists());
-    assert!(!Path::new("tmp1/a/test_234.txt").exists());
-    assert!(!Path::new("tmp1/a/b/test_345.txt").exists());
+    assert!(!tmp_path.join("test_123.txt").exists());
+    assert!(!tmp_path.join("a/test_234.txt").exists());
+    assert!(!tmp_path.join("a/b/test_345.txt").exists());
 
-    assert!(Path::new("tmp1/123_test.txt").exists());
-    assert!(Path::new("tmp1/a/234_test.txt").exists());
-    assert!(Path::new("tmp1/a/b/345_test.txt").exists());
-
-    fs::remove_dir_all(tmp_path).unwrap();
+    assert!(tmp_path.join("123_test.txt").exists());
+    assert!(tmp_path.join("a/234_test.txt").exists());
+    assert!(tmp_path.join("a/b/345_test.txt").exists());
 }
 
 #[test]
 fn bulk_rename_no_match() {
-    let tmp_path = Path::new("tmp2");
-    fs::create_dir_all("tmp2/a/b/c/").unwrap();
-    File::create("tmp2/test_123.txt").unwrap();
-    File::create("tmp2/a/test_234.txt").unwrap();
-    File::create("tmp2/a/b/test_345.txt").unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
+    fs::create_dir_all(tmp_path.join("a/b/c")).unwrap();
+    File::create(tmp_path.join("test_123.txt")).unwrap();
+    File::create(tmp_path.join("a/test_234.txt")).unwrap();
+    File::create(tmp_path.join("a/b/test_345.txt")).unwrap();
 
     let bulk_rename = BulkRename::new(tmp_path, r"foobar.txt", r"${2}_${1}.txt").unwrap();
     bulk_rename.execute(NoOpCallback::new());
 
-    assert!(Path::new("tmp2/test_123.txt").exists());
-    assert!(Path::new("tmp2/a/test_234.txt").exists());
-    assert!(Path::new("tmp2/a/b/test_345.txt").exists());
-
-    fs::remove_dir_all(tmp_path).unwrap();
+    assert!(tmp_path.join("test_123.txt").exists());
+    assert!(tmp_path.join("a/test_234.txt").exists());
+    assert!(tmp_path.join("a/b/test_345.txt").exists());
 }
 
 #[test]
 fn bulk_rename_unicode_chars() {
-    let tmp_path = Path::new("tmp3");
-    fs::create_dir_all("tmp3").unwrap();
-    File::create("tmp3/中文.txt").unwrap();
-    File::create("tmp3/日本.txt").unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
+    File::create(tmp_path.join("中文.txt")).unwrap();
+    File::create(tmp_path.join("日本.txt")).unwrap();
 
     let bulk_rename = BulkRename::new(tmp_path, r"中文.txt", r"英语.txt").unwrap();
     bulk_rename.execute(NoOpCallback::new());
 
-    assert!(Path::new("tmp3/日本.txt").exists());
-    assert!(!Path::new("tmp3/中文.txt").exists());
-    assert!(Path::new("tmp3/英语.txt").exists());
-
-    fs::remove_dir_all(tmp_path).unwrap();
+    assert!(tmp_path.join("日本.txt").exists());
+    assert!(!tmp_path.join("中文.txt").exists());
+    assert!(tmp_path.join("英语.txt").exists());
 }
 
 #[test]
@@ -84,9 +81,9 @@ fn regex_is_invalid() {
 
 #[test]
 fn bulk_rename_ignore_case() {
-    let tmp_path = Path::new("tmp_case");
-    fs::create_dir_all(tmp_path).unwrap();
-    File::create("tmp_case/TEST.txt").unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
+    File::create(tmp_path.join("TEST.txt")).unwrap();
 
     let bulk_rename = BulkRename::new(tmp_path, r"test", "renamed")
         .unwrap()
@@ -94,18 +91,16 @@ fn bulk_rename_ignore_case() {
         .unwrap();
     bulk_rename.execute(NoOpCallback::new());
 
-    assert!(Path::new("tmp_case/renamed.txt").exists());
-    assert!(!Path::new("tmp_case/TEST.txt").exists());
-
-    fs::remove_dir_all(tmp_path).unwrap();
+    assert!(tmp_path.join("renamed.txt").exists());
+    assert!(!tmp_path.join("TEST.txt").exists());
 }
 
 #[test]
 fn bulk_rename_extension_filter() {
-    let tmp_path = Path::new("tmp_ext");
-    fs::create_dir_all(tmp_path).unwrap();
-    File::create("tmp_ext/test.txt").unwrap();
-    File::create("tmp_ext/test.jpg").unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
+    File::create(tmp_path.join("test.txt")).unwrap();
+    File::create(tmp_path.join("test.jpg")).unwrap();
 
     let mut exts = std::collections::HashSet::new();
     exts.insert("txt".to_string());
@@ -115,20 +110,18 @@ fn bulk_rename_extension_filter() {
         .with_extensions(exts);
     bulk_rename.execute(NoOpCallback::new());
 
-    assert!(Path::new("tmp_ext/renamed.txt").exists());
-    assert!(Path::new("tmp_ext/test.jpg").exists());
-    assert!(!Path::new("tmp_ext/test.txt").exists());
-
-    fs::remove_dir_all(tmp_path).unwrap();
+    assert!(tmp_path.join("renamed.txt").exists());
+    assert!(tmp_path.join("test.jpg").exists());
+    assert!(!tmp_path.join("test.txt").exists());
 }
 
 #[test]
 fn bulk_rename_include_exclude() {
-    let tmp_path = Path::new("tmp_inc_exc");
-    fs::create_dir_all(tmp_path).unwrap();
-    File::create("tmp_inc_exc/include_me.txt").unwrap();
-    File::create("tmp_inc_exc/exclude_me.txt").unwrap();
-    File::create("tmp_inc_exc/other.txt").unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
+    File::create(tmp_path.join("include_me.txt")).unwrap();
+    File::create(tmp_path.join("exclude_me.txt")).unwrap();
+    File::create(tmp_path.join("other.txt")).unwrap();
 
     let bulk_rename = BulkRename::new(tmp_path, r"(.*)_me", r"renamed_$1")
         .unwrap()
@@ -138,38 +131,35 @@ fn bulk_rename_include_exclude() {
         .unwrap();
     bulk_rename.execute(NoOpCallback::new());
 
-    assert!(Path::new("tmp_inc_exc/renamed_include.txt").exists());
-    assert!(Path::new("tmp_inc_exc/exclude_me.txt").exists());
-    assert!(Path::new("tmp_inc_exc/other.txt").exists());
-
-    fs::remove_dir_all(tmp_path).unwrap();
+    assert!(tmp_path.join("renamed_include.txt").exists());
+    assert!(tmp_path.join("exclude_me.txt").exists());
+    assert!(tmp_path.join("other.txt").exists());
 }
 
 #[test]
 fn bulk_rename_max_depth() {
-    let tmp_path = Path::new("tmp_depth");
-    fs::create_dir_all("tmp_depth/sub").unwrap();
-    File::create("tmp_depth/root.txt").unwrap();
-    File::create("tmp_depth/sub/nested.txt").unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
+    fs::create_dir_all(tmp_path.join("sub")).unwrap();
+    File::create(tmp_path.join("root.txt")).unwrap();
+    File::create(tmp_path.join("sub/nested.txt")).unwrap();
 
     let bulk_rename = BulkRename::new(tmp_path, r"(.*)\.txt", r"renamed_$1.txt")
         .unwrap()
         .with_max_depth(Some(1));
     bulk_rename.execute(NoOpCallback::new());
 
-    assert!(Path::new("tmp_depth/renamed_root.txt").exists());
-    assert!(Path::new("tmp_depth/sub/nested.txt").exists());
-    assert!(!Path::new("tmp_depth/root.txt").exists());
-
-    fs::remove_dir_all(tmp_path).unwrap();
+    assert!(tmp_path.join("renamed_root.txt").exists());
+    assert!(tmp_path.join("sub/nested.txt").exists());
+    assert!(!tmp_path.join("root.txt").exists());
 }
 
 #[test]
 fn bulk_rename_counter() {
-    let tmp_path = Path::new("tmp_counter");
-    fs::create_dir_all(tmp_path).unwrap();
-    File::create("tmp_counter/file_a.txt").unwrap();
-    File::create("tmp_counter/file_b.txt").unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
+    File::create(tmp_path.join("file_a.txt")).unwrap();
+    File::create(tmp_path.join("file_b.txt")).unwrap();
 
     let bulk_rename = BulkRename::new(tmp_path, r"file_(.*)\.txt", r"image_{i}.txt")
         .unwrap()
@@ -179,17 +169,15 @@ fn bulk_rename_counter() {
         fs::rename(old, new).unwrap();
     });
 
-    assert!(Path::new("tmp_counter/image_10.txt").exists());
-    assert!(Path::new("tmp_counter/image_11.txt").exists());
-
-    fs::remove_dir_all(tmp_path).unwrap();
+    assert!(tmp_path.join("image_10.txt").exists());
+    assert!(tmp_path.join("image_11.txt").exists());
 }
 
 #[test]
 fn bulk_rename_counter_padding() {
-    let tmp_path = Path::new("tmp_counter_pad");
-    fs::create_dir_all(tmp_path).unwrap();
-    File::create("tmp_counter_pad/file.txt").unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
+    File::create(tmp_path.join("file.txt")).unwrap();
 
     let bulk_rename = BulkRename::new(tmp_path, r"file\.txt", r"file_{i:3}.txt").unwrap();
 
@@ -200,15 +188,13 @@ fn bulk_rename_counter_padding() {
     });
 
     assert!(names.contains(&"file_001.txt".to_string()));
-
-    fs::remove_dir_all(tmp_path).unwrap();
 }
 
 #[test]
 fn bulk_rename_date() {
-    let tmp_path = Path::new("tmp_date");
-    fs::create_dir_all(tmp_path).unwrap();
-    File::create("tmp_date/file.txt").unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
+    File::create(tmp_path.join("file.txt")).unwrap();
 
     let bulk_rename = BulkRename::new(tmp_path, r"file\.txt", r"file_{date}.txt").unwrap();
 
@@ -224,15 +210,13 @@ fn bulk_rename_date() {
         "Name {} did not match expected date format",
         name
     );
-
-    fs::remove_dir_all(tmp_path).unwrap();
 }
 
 #[test]
 fn bulk_rename_date_custom() {
-    let tmp_path = Path::new("tmp_date_custom");
-    fs::create_dir_all(tmp_path).unwrap();
-    File::create("tmp_date_custom/file.txt").unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
+    File::create(tmp_path.join("file.txt")).unwrap();
 
     let bulk_rename = BulkRename::new(tmp_path, r"file\.txt", r"file_{date:%Y}.txt").unwrap();
 
@@ -244,15 +228,13 @@ fn bulk_rename_date_custom() {
     let name = &names[0];
     let current_year = chrono::Local::now().format("%Y").to_string();
     assert_eq!(name, &format!("file_{}.txt", current_year));
-
-    fs::remove_dir_all(tmp_path).unwrap();
 }
 
 #[test]
 fn bulk_rename_transformations() {
-    let tmp_path = Path::new("tmp_trans");
-    fs::create_dir_all(tmp_path).unwrap();
-    File::create("tmp_trans/hello world.txt").unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
+    File::create(tmp_path.join("hello world.txt")).unwrap();
 
     // Test upper, lower, title
     let bulk_rename = BulkRename::new(
@@ -268,15 +250,13 @@ fn bulk_rename_transformations() {
     });
 
     assert_eq!(names[0], "HELLO_world_Hello World.txt");
-
-    fs::remove_dir_all(tmp_path).unwrap();
 }
 
 #[test]
 fn bulk_rename_transformations_nested() {
-    let tmp_path = Path::new("tmp_trans_nested");
-    fs::create_dir_all(tmp_path).unwrap();
-    File::create("tmp_trans_nested/test.txt").unwrap();
+    let dir = tempdir().unwrap();
+    let tmp_path = dir.path();
+    File::create(tmp_path.join("test.txt")).unwrap();
 
     let bulk_rename = BulkRename::new(tmp_path, r"(test)\.txt", r"{u:{l:$1}}.txt").unwrap();
 
@@ -286,6 +266,4 @@ fn bulk_rename_transformations_nested() {
     });
 
     assert_eq!(names[0], "TEST.txt");
-
-    fs::remove_dir_all(tmp_path).unwrap();
 }
