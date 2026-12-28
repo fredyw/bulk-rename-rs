@@ -31,14 +31,17 @@ impl FromStr for SymlinkStrategy {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "ignore" => Ok(SymlinkStrategy::Ignore),
-            "rename" => Ok(SymlinkStrategy::Rename),
-            "follow" => Ok(SymlinkStrategy::Follow),
-            _ => Err(format!(
+        if s.eq_ignore_ascii_case("ignore") {
+            Ok(SymlinkStrategy::Ignore)
+        } else if s.eq_ignore_ascii_case("rename") {
+            Ok(SymlinkStrategy::Rename)
+        } else if s.eq_ignore_ascii_case("follow") {
+            Ok(SymlinkStrategy::Follow)
+        } else {
+            Err(format!(
                 "invalid symlink strategy: {}. Valid values are: ignore, rename, follow",
                 s
-            )),
+            ))
         }
     }
 }
@@ -58,14 +61,17 @@ impl FromStr for CollisionStrategy {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "skip" => Ok(CollisionStrategy::Skip),
-            "overwrite" => Ok(CollisionStrategy::Overwrite),
-            "suffix" => Ok(CollisionStrategy::Suffix),
-            _ => Err(format!(
+        if s.eq_ignore_ascii_case("skip") {
+            Ok(CollisionStrategy::Skip)
+        } else if s.eq_ignore_ascii_case("overwrite") {
+            Ok(CollisionStrategy::Overwrite)
+        } else if s.eq_ignore_ascii_case("suffix") {
+            Ok(CollisionStrategy::Suffix)
+        } else {
+            Err(format!(
                 "invalid collision strategy: {}. Valid values are: skip, overwrite, suffix",
                 s
-            )),
+            ))
         }
     }
 }
@@ -97,14 +103,17 @@ impl FromStr for TransactionStrategy {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "continue" => Ok(TransactionStrategy::Continue),
-            "abort" => Ok(TransactionStrategy::Abort),
-            "rollback" => Ok(TransactionStrategy::Rollback),
-            _ => Err(format!(
+        if s.eq_ignore_ascii_case("continue") {
+            Ok(TransactionStrategy::Continue)
+        } else if s.eq_ignore_ascii_case("abort") {
+            Ok(TransactionStrategy::Abort)
+        } else if s.eq_ignore_ascii_case("rollback") {
+            Ok(TransactionStrategy::Rollback)
+        } else {
+            Err(format!(
                 "invalid transaction strategy: {}. Valid values are: continue, abort, rollback",
                 s
-            )),
+            ))
         }
     }
 }
@@ -208,5 +217,37 @@ mod tests {
     #[test]
     fn test_symlink_strategy_default() {
         assert_eq!(SymlinkStrategy::default(), SymlinkStrategy::Ignore);
+    }
+
+    #[test]
+    fn test_transaction_strategy_from_str() {
+        assert_eq!(
+            TransactionStrategy::from_str("continue").unwrap(),
+            TransactionStrategy::Continue
+        );
+        assert_eq!(
+            TransactionStrategy::from_str("ABORT").unwrap(),
+            TransactionStrategy::Abort
+        );
+        assert_eq!(
+            TransactionStrategy::from_str("Rollback").unwrap(),
+            TransactionStrategy::Rollback
+        );
+        assert!(TransactionStrategy::from_str("invalid").is_err());
+    }
+
+    #[test]
+    fn test_transaction_strategy_display() {
+        assert_eq!(TransactionStrategy::Continue.to_string(), "continue");
+        assert_eq!(TransactionStrategy::Abort.to_string(), "abort");
+        assert_eq!(TransactionStrategy::Rollback.to_string(), "rollback");
+    }
+
+    #[test]
+    fn test_transaction_strategy_default() {
+        assert_eq!(
+            TransactionStrategy::default(),
+            TransactionStrategy::Continue
+        );
     }
 }
